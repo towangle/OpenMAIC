@@ -32,7 +32,7 @@ function serial<T>(key: string, work: () => Promise<T>): Promise<T> {
 }
 
 /** Includes edit-code's union branches. Native validation follows host injection. */
-function withoutExpectedLastSeq<T>(schema: T): T {
+function withoutExpectedLastSeq<T>(schema: T, groupStrokes: boolean): T {
   const copy = structuredClone(schema);
   function visit(value: unknown) {
     if (!value || typeof value !== 'object') return;
@@ -47,6 +47,16 @@ function withoutExpectedLastSeq<T>(schema: T): T {
     }
   }
   visit(copy);
+  if (groupStrokes) {
+    const root = copy as { properties: Record<string, unknown> };
+    root.properties.illustrationQuote = Type.String({
+      minLength: 1,
+      maxLength: 120,
+      pattern: '\\S',
+      description:
+        'Quote a short phrase from the learner-facing text that introduces this illustration. Reuse it for each element of this one picture. For a standalone first drawing you may use its short caption or omit the quote. Every later drawing needs its illustrationQuote.',
+    });
+  }
   return copy;
 }
 
@@ -138,6 +148,7 @@ export function whiteboardLayoutWarnings(
 
 export function createPBLWhiteboardTools(opts: {
   service: WhiteboardRuntimeService;
+  groupIllustrations?: boolean;
   readGuide: () => string;
   stageId: string;
   learnerKey: string;
@@ -190,7 +201,10 @@ export function createPBLWhiteboardTools(opts: {
               },
               { additionalProperties: false },
             )
-          : withoutExpectedLastSeq(native.parameters),
+          : withoutExpectedLastSeq(
+              native.parameters,
+              !!opts.groupIllustrations && native.name.startsWith('wb_draw_'),
+            ),
       description:
         native.name === 'wb_read'
           ? 'Read the saved board and optionally its teaching and layout guide. The request tail already includes the board state.'
@@ -224,6 +238,8 @@ export function createPBLWhiteboardTools(opts: {
             }
             try {
               const injected = { ...(raw as object), expectedLastSeq: before.lastSeq };
+              if (opts.groupIllustrations && native.name.startsWith('wb_draw_'))
+                Reflect.deleteProperty(injected, 'illustrationQuote');
               const prepared = native.prepareArguments
                 ? await native.prepareArguments(injected)
                 : injected;

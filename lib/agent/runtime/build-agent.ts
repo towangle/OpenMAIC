@@ -59,6 +59,8 @@ export interface BuildAgentOptions {
   transformContext?: (messages: AgentMessage[], signal?: AbortSignal) => Promise<AgentMessage[]>;
   /** Optional Pi message conversion, required when a context transform emits custom roles. */
   convertToLlm?: AgentOptions['convertToLlm'];
+  /** Request-specific prerequisites run after the shared permission and JSON checks. */
+  beforeToolCall?: AgentOptions['beforeToolCall'];
   /** Optional request-scoped hook composed with the shared quota hook. */
   afterToolCall?: (
     context: AfterToolCallContext,
@@ -83,14 +85,15 @@ export function buildAgent(opts: BuildAgentOptions): Agent {
       // conversation in context — without this the agent is stateless per turn.
       ...(opts.history && opts.history.length > 0 ? { messages: opts.history } : {}),
     },
-    beforeToolCall: async (context) => {
+    beforeToolCall: async (context, signal) => {
       const blocked = await allowlistGate(context);
       if (blocked) return blocked;
       // Arguments that were not valid JSON never reach a tool: when schema
       // validation passed anyway (all-optional parameters), fail with the
       // parse diagnosis instead of running with defaults.
       const argumentsError = toolArgumentsError(context.toolCall.arguments);
-      return argumentsError ? { block: true, reason: argumentsError } : undefined;
+      if (argumentsError) return { block: true, reason: argumentsError };
+      return opts.beforeToolCall?.(context, signal);
     },
     afterToolCall: async (context, signal) => {
       const markerIsError =
