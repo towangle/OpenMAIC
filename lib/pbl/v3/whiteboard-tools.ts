@@ -1,3 +1,4 @@
+import { Type } from 'typebox';
 import type { AgentTool } from '@earendil-works/pi-agent-core';
 import type { PPTElement } from '@openmaic/dsl';
 import {
@@ -137,6 +138,7 @@ export function whiteboardLayoutWarnings(
 
 export function createPBLWhiteboardTools(opts: {
   service: WhiteboardRuntimeService;
+  readGuide: () => string;
   stageId: string;
   learnerKey: string;
   sessionId: string;
@@ -175,16 +177,32 @@ export function createPBLWhiteboardTools(opts: {
     .map((native) => ({
       ...native,
       executionMode: 'sequential',
-      parameters: withoutExpectedLastSeq(native.parameters),
+      parameters:
+        native.name === 'wb_read'
+          ? Type.Object(
+              {
+                includeGuide: Type.Optional(
+                  Type.Boolean({
+                    description:
+                      'Include the teaching and layout guide when preparing an illustration.',
+                  }),
+                ),
+              },
+              { additionalProperties: false },
+            )
+          : withoutExpectedLastSeq(native.parameters),
       description:
-        native.description
-          .replace(
-            / using nextMutation\.expectedLastSeq from the latest successful wb_read or mutation result/g,
-            '',
-          )
-          .replace(/ Copy nextMutation\.expectedLastSeq[^.]*\./g, '')
-          .replace(/ For a user-visible drawing request,[\s\S]*$/, '') +
-        ' The complete current board is supplied at the request tail; no preliminary wb_read is needed. Submit independent board calls together; the host executes them in listed order and supplies the current version.',
+        native.name === 'wb_read'
+          ? 'Read the saved board and optionally its teaching and layout guide. The request tail already includes the board state.'
+          : native.description
+              .replace(
+                / using nextMutation\.expectedLastSeq from the latest successful wb_read or mutation result/g,
+                '',
+              )
+              .replace(/ Copy nextMutation\.expectedLastSeq[^.]*\./g, '')
+              .replace(' and never changes visibility.', '.')
+              .replace(/ For a user-visible drawing request,[\s\S]*$/, '') +
+            ' The request tail includes the saved board. Batch independent calls for one teaching block only. The host saves them in order.',
       prepareArguments: (args: unknown) => args,
       execute: (callId, raw, signal) =>
         serial(key, () =>
@@ -198,10 +216,11 @@ export function createPBLWhiteboardTools(opts: {
                 lastSeq: before.lastSeq,
                 elements: (before.whiteboard?.elements ?? []).map(summarizeChildElement),
               };
-              return {
-                content: [{ type: 'text' as const, text: JSON.stringify(compact) }],
-                details: compact,
-              };
+              const content = [{ type: 'text' as const, text: JSON.stringify(compact) }];
+              if ((raw as { includeGuide?: boolean }).includeGuide) {
+                content.push({ type: 'text', text: opts.readGuide() });
+              }
+              return { content, details: compact };
             }
             try {
               const injected = { ...(raw as object), expectedLastSeq: before.lastSeq };
@@ -214,10 +233,12 @@ export function createPBLWhiteboardTools(opts: {
               const details = result.details as {
                 code?: string;
                 lastSeq?: number | null;
+                committedSeq?: number;
                 affected?: { element?: PPTElement; elementId?: string };
               };
               const failed = !!result.isError;
               const lastSeq = failed ? null : (details.lastSeq ?? before.lastSeq);
+              const committedSeq = details.committedSeq ?? null;
               let element = details.affected?.element;
               const id =
                 element?.id ??
@@ -232,7 +253,7 @@ export function createPBLWhiteboardTools(opts: {
                 name: native.name,
                 callId,
                 suppliedLastSeq: before.lastSeq,
-                committedLastSeq: lastSeq,
+                committedLastSeq: committedSeq,
               });
               // RuntimeStore has settled before waking the learning SSE. Notifications
               // are best effort, like the native projection; a lost wakeup is polled.
@@ -261,7 +282,9 @@ export function createPBLWhiteboardTools(opts: {
               };
               return {
                 content: [{ type: 'text' as const, text: JSON.stringify(compact) }],
-                details: compact,
+                // The model reasons from the latest board. The learner presents the version
+                // this call actually wrote, which can be older when an acknowledgement repeats.
+                details: { ...compact, committedSeq },
               };
             } catch (error) {
               signal?.throwIfAborted();
